@@ -1,5 +1,7 @@
 # doc-control-linter
 
+[![ci](https://github.com/andrew-myers-collab/doc-control-linter/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/doc-control-linter/actions/workflows/ci.yml)
+
 Controlled documents (procedures, work instructions, forms) often miss required sections, carry a wrong revision block, pass their review date, or refer to documents that are obsolete or do not exist. `dclint` lints Markdown and .docx documents against a profile and a document register, and prints a review-due report. It uses only the Python standard library.
 
 ## Quick start
