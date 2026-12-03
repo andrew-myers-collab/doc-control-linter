@@ -24,27 +24,32 @@ RELS = (
     'Target="word/document.xml"/></Relationships>')
 
 
-def docx_bytes(blocks):
-    """Build a minimal .docx. blocks: ("h", level, text), ("p", text), ("t", rows)."""
-    parts = []
+def docx_bytes(blocks, parts=None):
+    """Build a minimal .docx. blocks: ("h", level, text), ("p", text), ("t", rows), ("x", raw XML).
+
+    parts: optional dict of extra package parts, such as {"word/comments.xml": xml}.
+    """
+    body = []
     for b in blocks:
         if b[0] == "h":
-            parts.append(f'<w:p><w:pPr><w:pStyle w:val="Heading{b[1]}"/></w:pPr>'
+            body.append(f'<w:p><w:pPr><w:pStyle w:val="Heading{b[1]}"/></w:pPr>'
                          f"<w:r><w:t>{escape(b[2])}</w:t></w:r></w:p>")
         elif b[0] == "p":
-            parts.append(f"<w:p><w:r><w:t>{escape(b[1])}</w:t></w:r></w:p>")
+            body.append(f"<w:p><w:r><w:t>{escape(b[1])}</w:t></w:r></w:p>")
+        elif b[0] == "x":
+            body.append(b[1])
         else:
             rows = "".join("<w:tr>" + "".join(
                 f"<w:tc><w:p><w:r><w:t>{escape(c)}</w:t></w:r></w:p></w:tc>" for c in r) + "</w:tr>" for r in b[1])
             grid = '<w:gridCol w:w="3000"/>' * max(len(r) for r in b[1])
-            parts.append(f'<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>'
+            body.append(f'<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>'
                          f"<w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>")
     document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                f'<w:document xmlns:w="{NS}"><w:body>{"".join(parts)}</w:body></w:document>')
+                f'<w:document xmlns:w="{NS}"><w:body>{"".join(body)}</w:body></w:document>')
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for name, data in (("[Content_Types].xml", CONTENT_TYPES), ("_rels/.rels", RELS),
-                           ("word/document.xml", document)):
+                           ("word/document.xml", document), *sorted((parts or {}).items())):
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))  # fixed time: stable bytes
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3
@@ -96,13 +101,18 @@ def make_md(m, history, refs="None.", order=STD, omit=(), front=True):
     return "\n".join(out)
 
 
-def make_docx(m, history, refs="None.", order=STD, omit=()):
+def docx_blocks(m, history, refs="None.", order=STD, omit=(), heading=None):
+    """Return the block list for a standard .docx. heading(n, name) may return a custom block."""
     blocks = [("t", _meta_rows(m))]
     for n, (name, body) in enumerate(_sections(order, omit, refs), 1):
-        blocks.append(("h", 1, f"{n} {name}"))
+        blocks.append(heading(n, name) if heading else ("h", 1, f"{n} {name}"))
         blocks.append(("t", [["Revision", "Date", "Description"]] + [list(r) for r in history])
                       if body is None else ("p", body))
-    return docx_bytes(blocks)
+    return blocks
+
+
+def make_docx(m, history, refs="None.", order=STD, omit=()):
+    return docx_bytes(docx_blocks(m, history, refs, order, omit))
 
 
 def _m(doc_id, title, rev, eff, owner, cycle, status="effective"):
@@ -161,3 +171,38 @@ def generate(out):
     write_register(sorted(rows, key=lambda r: r["doc_id"]), out / "register.csv")
     (out / "profile.json").write_text(json.dumps(DEFAULT_PROFILE, indent=2) + "\n", encoding="utf-8", newline="\n")
     return len(_specs())
+
+
+def _bold(text):
+    return f"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>{escape(text)}</w:t></w:r></w:p>"
+
+
+def generate_extended(out):
+    """Write the files for the opt-in features under out/extended. Return the file count."""
+    out = Path(out) / "extended"
+    out.mkdir(parents=True, exist_ok=True)
+    qa = "QA Manager"
+    hist = [("A", "2025-06-01", "Initial release")]
+    # Markdown: the Records heading sits inside a code fence, with a reference to a missing document.
+    m = _m("CODE-1001", "Demo Code Fence Example", "A", "2025-06-01", qa, 24)
+    text = make_md(m, hist, omit=("Records",)) + "\n```\n# 5 Records\nSee WI-9999.\n```\n"
+    (out / "CODE-1001.md").write_bytes(text.encode("utf-8"))
+    # .docx: one tracked insert, one tracked delete and one comment.
+    m = _m("TRK-1001", "Demo Tracked Changes Example", "A", "2025-06-01", qa, 24)
+    blocks = docx_blocks(m, hist)
+    blocks[2] = ("x", '<w:p><w:ins w:id="1" w:author="Demo Author"><w:r><w:t>This document sets the demo '
+                      'rules.</w:t></w:r></w:ins><w:del w:id="2" w:author="Demo Author"><w:r><w:delText>Old '
+                      'text.</w:delText></w:r></w:del></w:p>')
+    comments = (f'<w:comments xmlns:w="{NS}"><w:comment w:id="0" w:author="Demo Author">'
+                "<w:p><w:r><w:t>Check this wording.</w:t></w:r></w:p></w:comment></w:comments>")
+    (out / "TRK-1001.docx").write_bytes(docx_bytes(blocks, {"word/comments.xml": comments}))
+    # .docx: section names are bold paragraphs, not heading styles.
+    m = _m("BLD-1001", "Demo Bold Heading Example", "A", "2025-06-01", qa, 24)
+    blocks = docx_blocks(m, hist, heading=lambda n, name: ("x", _bold(f"{n} {name}")))
+    (out / "BLD-1001.docx").write_bytes(docx_bytes(blocks))
+    # .docx: the metadata sits in the second table.
+    m = _m("TBL-1001", "Demo Second Table Example", "A", "2025-06-01", qa, 24)
+    blocks = docx_blocks(m, hist)
+    blocks.insert(0, ("t", [["Notice", "Demo cover table"]]))
+    (out / "TBL-1001.docx").write_bytes(docx_bytes(blocks))
+    return 4

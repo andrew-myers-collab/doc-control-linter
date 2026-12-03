@@ -9,7 +9,7 @@ from pathlib import Path
 from . import register as reg
 from .dates import parse_date
 from .parse import DclintError, parse_file
-from .rules import lint_doc, load_profile, sort_findings
+from .rules import lint_doc, load_profile, parse_options, sort_findings
 
 EXTS = (".md", ".docx")
 
@@ -67,9 +67,10 @@ def cmd_lint(a):
     rows = reg.read_register(a.register) if a.register else None
     by_id = reg.index_rows(rows) if rows is not None else None
     files = collect_files(a.paths)
+    opts = parse_options(prof, a.skip_code, a.bold_headings, a.meta_table)
     findings = []
     for fs, shown in files:
-        doc = parse_file(fs, shown)
+        doc = parse_file(fs, shown, **opts)
         findings += lint_doc(doc, prof, a.today, a.window, by_id)
         if rows is not None and not doc.error:
             findings += reg.check_file(doc, by_id, rows, a.register)
@@ -163,6 +164,9 @@ def build_parser():
     s.add_argument("--register")
     s.add_argument("--profile")
     s.add_argument("--window", type=_window_arg, default=30)
+    s.add_argument("--skip-code", action="store_true", help="ignore fenced code and HTML comments in Markdown")
+    s.add_argument("--bold-headings", action="store_true", help="treat bold section names in .docx as headings")
+    s.add_argument("--meta-table", choices=["first", "any"], help="which .docx table holds the metadata")
     s = add("register", cmd_register, "build the register from document metadata")
     s.add_argument("dir", metavar="DIR")
     s.add_argument("--out", required=True)
