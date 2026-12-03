@@ -14,7 +14,10 @@ python -m dclint lint sample_data/docs --register sample_data/register.csv --tod
 python -m dclint review-due --register sample_data/register.csv --today 2026-03-01
 python -m dclint register my_docs --out register.csv
 python -m unittest discover -s tests
+python demo.py --extended
 ```
+
+`lint` also takes `--skip-code`, `--bold-headings` and `--meta-table first|any` (see "Opt-in parsing switches"). `python demo.py --extended` lints the files in `sample_data/extended/` with and without them.
 
 Global options: `--today YYYY-MM-DD` (default: system date) and `--format text|json|md` (default text). Exit codes: 0 = no ERROR findings, 1 = one or more ERROR findings (`review-due`: one or more OVERDUE), 2 = usage error, unreadable file, or bad register or profile.
 
@@ -98,6 +101,7 @@ Pass the file with `--profile profile.json`. Headings are `#` to `###` in Markdo
 | DC020 | ERROR | No revision history table (columns `Revision`, `Date`, `Description`) |
 | DC021 | ERROR | Last history revision differs from metadata `revision` |
 | DC022 | WARN | Last history date differs from `effective_date` |
+| DC014 | WARN | A Markdown code fence never closes (only with `--skip-code`) |
 | DC023 | WARN | History dates are not in ascending order |
 | DC030 | ERROR | Review overdue (`status = effective` only) |
 | DC031 | WARN | Review due within the window (`status = effective` only) |
@@ -110,8 +114,28 @@ Pass the file with `--profile profile.json`. Headings are `#` to `###` in Markdo
 | DC052 | WARN | A linted file is not in the register |
 | DC053 | ERROR | Register revision, status, or effective_date differs from the file |
 | DC090 | ERROR | A .docx file cannot be read (bad zip or no `word/document.xml`) |
+| DC091 | ERROR / WARN | A .docx has open tracked changes (ERROR when `status` is `effective`, else WARN) |
+| DC092 | WARN | A .docx still holds comments |
 
 Reference checks (DC040 to DC043) and register checks (DC050 to DC053) run only with `--register`. Findings sort by path, then location, then ID.
+
+## Opt-in parsing switches
+
+Each switch is off by default. Without it, output and exit codes are the same as before. Turn a switch on with a `lint` option or with a profile key. A bad profile value exits with code 2.
+
+| Option | Profile key | Effect |
+|---|---|---|
+| `--skip-code` | `"skip_code": true` | Markdown: ignore fenced code and HTML comments |
+| `--bold-headings` | `"bold_headings": true` | .docx: a bold paragraph that names a profile section is a level 1 heading |
+| `--meta-table first\|any` | `"metadata_table": "any"` | .docx: where the metadata table is |
+
+**Code fences and comments (`--skip-code`).** A line that starts with three or more backticks or tildes opens a fence. The fence closes at a line that starts with the same character at least as many times. The fence lines and the lines between them produce no block. An HTML comment from `<!--` to the next `-->` (on one line or more) also produces no block. A fence that never closes drops the rest of the file and gives DC014. Front matter is read before this step. Example: a fence that holds the line `# Records` does not count as the Records heading, and a reference to a missing document inside the fence is not checked.
+
+**Tracked changes and comments (DC091, DC092).** These two findings need no option. The tool counts `w:ins`, `w:del`, `w:moveFrom` and `w:moveTo` in `word/document.xml`, and `w:comment` in `word/comments.xml`. The tool lints the text as if all insertions were accepted and all deletions were done: `w:ins` text is included and `w:delText` is ignored. The location is `-`.
+
+**Bold headings (`--bold-headings`).** A paragraph with no heading style is a level 1 heading when all of these are true: every run that has text is bold (`w:b`, and its `w:val` is not `0` or `false`); the text has at most 8 words; the text does not end with a period; and the text, without its leading number, equals a profile section name (any case). Other bold text stays body text.
+
+**Metadata table (`--meta-table`).** `first` is the old rule: the first table, with at least one known field name. `any` takes the first table that has at least three known field names. The tool removes that table from the body, as before. If no table qualifies, DC001 fires.
 
 ## Review-due math
 
@@ -136,14 +160,15 @@ SOP-1001,Demo Label Inspection,C,effective,2025-06-01,24,QA Manager,docs/SOP-100
 - The .docx reader uses `zipfile` and `xml.etree.ElementTree`. It reads `word/document.xml`, walks the `w:body` children in order, and reads `w:p` (text and `w:pStyle`) and `w:tbl` (rows of cell text). A bad file gives DC090 and the run continues.
 - Output is deterministic: findings are sorted, and the sample .docx files use fixed zip timestamps, so they are byte-identical on every run.
 - The tool never changes a document. It only reads the files it lints.
+- The files in `sample_data/extended/` (`CODE-1001.md`, `TRK-1001.docx`, `BLD-1001.docx`, `TBL-1001.docx`) show the opt-in features. `generate_extended()` writes them. They are not part of the main sample set, so `python demo.py` is unchanged.
 - The sample set includes planted defects. `FRM-3001.docx` also carries a DC022 warning, and `SOP-1001.md` and `WI-2002.docx` are the two clean files.
 
 ## Limits
 
-- No .doc (old binary), no PDF, no tracked-change handling, no editing or fixing.
-- Headings need real heading styles (`Heading1` to `Heading3`). Bold text that looks like a heading is body text.
-- Only the first table of a .docx is the metadata table, and it needs at least one known field name.
-- Markdown parsing is line-based. It does not skip fenced code blocks or HTML.
+- No .doc (old binary), no PDF, no editing or fixing. The tool reads tracked changes only as the DC091 count. It lints the accepted text.
+- Headings need real heading styles (`Heading1` to `Heading3`), unless you use `--bold-headings`. Even then, only bold paragraphs that name a profile section count, and they count as level 1.
+- By default only the first table of a .docx is the metadata table, and it needs at least one known field name. `--meta-table any` searches all tables.
+- Markdown parsing is line-based. `--skip-code` skips fenced code and HTML comments. It does not skip indented code blocks or inline code.
 - The register is a CSV that you control. It is not a controlled master list.
 
 ## Sources for the check topics

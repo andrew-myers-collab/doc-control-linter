@@ -1,4 +1,4 @@
-"""Profile loading and all per-document checks (DC001 to DC043, DC090)."""
+"""Profile loading and all per-document checks (DC001 to DC043, DC090 to DC092)."""
 import json
 import re
 from dataclasses import dataclass
@@ -38,8 +38,23 @@ class Profile:
             self.sections = [(s.strip().rstrip("?").strip(), s.strip().endswith("?")) for s in secs]
             self.rev_re = re.compile(data["revision_pattern"])
             self.ref_re = re.compile(data["reference_pattern"])
+            self.skip_code = data.get("skip_code", False)
+            self.bold_headings = data.get("bold_headings", False)
+            self.meta_table = data.get("metadata_table", "first")
+            if not isinstance(self.skip_code, bool) or not isinstance(self.bold_headings, bool):
+                raise ValueError("skip_code and bold_headings must be true or false")
+            if self.meta_table not in ("first", "any"):
+                raise ValueError("metadata_table must be first or any")
         except (KeyError, TypeError, ValueError, re.error) as exc:
             raise DclintError(f"bad profile: {exc!r}")
+
+
+def parse_options(prof, skip_code=False, bold_headings=False, meta_table=None):
+    """Return the parse_file keywords. A command line switch turns a feature on over the profile."""
+    names = {norm_heading(n) for n, _ in prof.sections}
+    return {"skip_code": skip_code or prof.skip_code,
+            "bold_names": names if bold_headings or prof.bold_headings else None,
+            "meta_table": meta_table or prof.meta_table}
 
 
 def load_profile(path=None):
@@ -97,6 +112,13 @@ def lint_doc(doc, prof, today, window=30, reg=None):
     if doc.error:
         add("-", "DC090", "ERROR", doc.error)
         return out
+    if doc.unclosed_fence:
+        add(str(doc.unclosed_fence), "DC014", "WARN", f"unclosed code fence opened at line {doc.unclosed_fence}")
+    if doc.tracked_changes:
+        add("-", "DC091", "ERROR" if doc.meta and doc.meta.get("status", "").strip() == "effective" else "WARN",
+            f"{doc.tracked_changes} tracked changes are still open")
+    if doc.comments:
+        add("-", "DC092", "WARN", f"{doc.comments} comments are still in the file")
     meta = doc.meta
     get = (lambda k: meta.get(k, "").strip()) if meta is not None else (lambda k: "")
     loc_of = lambda k: doc.meta_locs.get(k, "-")
